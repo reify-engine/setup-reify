@@ -26,6 +26,7 @@ RUN apt-get update \
        libssl-dev \
        zlib1g-dev \
        libvulkan1 \
+       libshaderc1 \
        fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 

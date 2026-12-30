@@ -126,6 +126,23 @@ mv "$PAYLOAD_ROOT" "$SDK_ROOT"
 
 REIFY_BIN="${SDK_ROOT}/bin/reify"
 
+if [[ "$OS_NAME" == "Linux" ]] && command -v ldd >/dev/null 2>&1; then
+  if ldd "$REIFY_BIN" 2>/dev/null | grep -q "not found"; then
+    echo "[setup-reify] Installing missing Linux runtime shared libraries for Reify CLI..."
+    if command -v apt-get >/dev/null 2>&1; then
+      if command -v sudo >/dev/null 2>&1; then
+        sudo apt-get update -qq
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libshaderc1 libvulkan1 libpng16-16t64 || \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libshaderc1 libvulkan1 libpng16-16
+      else
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libshaderc1 libvulkan1 libpng16-16t64 || \
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libshaderc1 libvulkan1 libpng16-16
+      fi
+    fi
+  fi
+fi
+
 echo "[setup-reify] Verifying CLI: reify --version"
 VERSION_JSON="$("$REIFY_BIN" --version)"
 printf '%s\n' "$VERSION_JSON"
