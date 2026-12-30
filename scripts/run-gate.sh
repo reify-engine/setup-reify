@@ -86,7 +86,7 @@ REPORT_PATH="${OUT_DIR}/report.json"
 RECEIPT_PATH="${OUT_DIR}/receipt.sha256"
 RECEIPT_SHA=""
 if [[ -f "$RECEIPT_PATH" ]]; then
-  RECEIPT_SHA="$(tr -d '\r\n' < "$RECEIPT_PATH")"
+  RECEIPT_SHA="$(awk 'NR==1 {print tolower($1)}' "$RECEIPT_PATH")"
 fi
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
@@ -108,18 +108,25 @@ if [[ ! -f "$REPORT_PATH" || ! -f "$RECEIPT_PATH" ]]; then
 fi
 
 python3 - "$REPORT_PATH" "$RECEIPT_PATH" <<'PY'
-import json, pathlib, re, sys
-report = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-receipt = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").strip()
+import hashlib, json, pathlib, re, sys
+report_path = pathlib.Path(sys.argv[1])
+report_bytes = report_path.read_bytes()
+report = json.loads(report_bytes.decode("utf-8"))
+raw_receipt = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").strip()
+receipt_digest = raw_receipt.split()[0].lower() if raw_receipt else ""
 
 if report.get("partial_gate_run", False):
     raise SystemExit("reify gate rejected: partial_gate_run is true")
 if not report.get("promotion_authorized", False):
     raise SystemExit("reify gate rejected: promotion_authorized is false")
-if not re.fullmatch(r"[0-9a-f]{64}", receipt):
-    raise SystemExit(f"reify gate rejected: unexpected receipt.sha256 format: {receipt!r}")
+if not re.fullmatch(r"[0-9a-f]{64}", receipt_digest):
+    raise SystemExit(f"reify gate rejected: unexpected receipt.sha256 format: {raw_receipt!r}")
 
-print(f"[setup-reify] Gate verified: promotion_authorized=true, receipt.sha256={receipt}")
+actual_digest = hashlib.sha256(report_bytes).hexdigest()
+if receipt_digest != actual_digest:
+    raise SystemExit(f"reify gate rejected: receipt.sha256 ({receipt_digest}) != sha256(report.json) ({actual_digest})")
+
+print(f"[setup-reify] Gate verified: promotion_authorized=true, receipt.sha256={receipt_digest}")
 PY
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
