@@ -1,6 +1,6 @@
 name: "Setup Reify C++23 Engine & Gate"
 author: "Moonsun Kim (@moonsunkim)"
-description: "Install and SHA-256 verify the Reify C++23 game engine CLI and relocatable SDK, export CMAKE_PREFIX_PATH, and optionally run reify gate."
+description: 'Install & SHA-256 verify Reify C++23 engine CLI and SDK, export CMAKE_PREFIX_PATH, and run headless replay gates.'
 
 branding:
   icon: "cpu"
