@@ -1,0 +1,184 @@
+name: CI — Verify Setup Reify Action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-action:
+    name: Test Action (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - name: Checkout action repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux C++23 build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config libpng-dev libssl-dev zlib1g-dev
+
+      - name: Install macOS Ninja build tool
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            brew install ninja
+          fi
+
+      - name: Setup Reify SDK via local composite action
+        id: reify
+        uses: ./
+        with:
+          version: v0.3.0
+          verify-continuum: "true"
+
+      - name: Assert outputs, environment, and CLI binaries
+        run: |
+          set -euo pipefail
+          test -d "${REIFY_SDK_ROOT}"
+          test -f "${REIFY_SDK_ROOT}/lib/cmake/Reify/ReifyConfig.cmake"
+          test -n "${CMAKE_PREFIX_PATH}"
+          test "${{ steps.reify.outputs.continuum-hash }}" = "0x90fdf34131d53b25"
+          reify --version
+          reify abi > /dev/null
+
+      - name: Build smoke plugin and generate gate bundle
+        id: smoke
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/reify-smoke"
+          rm -rf "$work"
+          reify new-game --name ci_smoke --out "$work" --modules 'core;sim;ui;audio'
+          reify build --project "$work" --jobs 4
+          python3 - "$work" <<'PY'
+          import hashlib, json, os, pathlib, platform, shutil, subprocess, sys
+
+          work = pathlib.Path(sys.argv[1])
+          ext = "dylib" if platform.system() == "Darwin" else "so"
+          plugin = work / "build" / "bin" / f"libci_smoke.{ext}"
+          assert plugin.is_file(), f"Missing plugin: {plugin}"
+
+          def run_json(cmd):
+              proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
+              return json.loads(proc.stdout)
+
+          def sha256_file(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+          bundle_dir = work / "bundle"
+          bundle_dir.mkdir(parents=True, exist_ok=True)
+          tape = bundle_dir / "input.aei3"
+
+          abi_j = run_json(["reify", "abi"])
+          bot_j = run_json([
+              "reify", "run", "--game", str(plugin), "--mode", "bot", "--sandbox",
+              "--seed", "20261230", "--ticks", "120",
+              "--record", str(tape), "--out", str(bundle_dir / "bot"),
+          ])
+          rep_j = run_json([
+              "reify", "run", "--game", str(plugin), "--mode", "replay", "--sandbox",
+              "--input", str(tape), "--out", str(bundle_dir / "replay"),
+          ])
+          assert bot_j["state_chain_sha256"] == rep_j["state_chain_sha256"], "replay mismatch"
+
+          shutil.copy2(plugin, bundle_dir / "plugin.so")
+          fuzz_j = run_json([
+              "reify", "fuzz", "--game", str(plugin),
+              "--seed", "20261230", "--ticks", "240",
+              "--require-l3", "--out", str(bundle_dir / "fuzz"),
+          ])
+
+          policy = {
+              "version": "ae.policy/2",
+              "capabilities": ["custom_invariants", "text_ui"],
+              "G1": {
+                  "min_ticks": 120,
+                  "independent_fuzz_ticks": 240,
+                  "require_all_l3_cells": True,
+                  "required_l3_cells_by_game": {"ci_smoke": ["step_ok"]},
+              },
+              "G5": {"min_wcag_contrast": 4.5},
+          }
+          policy_path = work / "ci_policy.json"
+          policy_path.write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
+
+          evidence = {
+              "run_id": "ci-smoke-run",
+              "G1": {
+                  "fuzz_ticks": fuzz_j["ticks_executed"],
+                  "violations_total": 1 if fuzz_j.get("found_violation") else 0,
+                  "snapshot_checks": fuzz_j["snapshot_checks"],
+                  "snapshot_mismatches": fuzz_j["snapshot_mismatches"],
+                  "bot_equals_replay": True,
+                  "state_chain_sha256": bot_j["state_chain_sha256"],
+                  "l3_event_mask": bot_j["l3_event_mask"],
+                  "l3_coverage": fuzz_j["l3_matrix"]["hits"],
+              },
+              "G5": {
+                  "hud_overlap_pairs": bot_j["hud_overlap_pairs"],
+                  "hud_out_of_safe_area": bot_j["hud_out_of_safe_area"],
+                  "hud_min_wcag_contrast": bot_j["hud_min_wcag_contrast"],
+              },
+          }
+          ev_path = bundle_dir / "evidence.json"
+          ev_path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+
+          def entry(rel):
+              p = bundle_dir / rel
+              return {"path": rel, "sha256": sha256_file(p), "bytes": p.stat().st_size}
+
+          arts = {
+              "evidence_json": entry("evidence.json"),
+              "input_tape": entry("input.aei3"),
+              "plugin_so": entry("plugin.so"),
+          }
+          bundle = {
+              "version": "ae.bundle/3",
+              "game_id": "ci_smoke",
+              "run_id": "ci-smoke-run",
+              "abi_version": 3,
+              "abi_layout_hash": abi_j["abi_v3_layout_hash"],
+              "plugin_sha256": arts["plugin_so"]["sha256"],
+              "input_tape_sha256": arts["input_tape"]["sha256"],
+              "tick_count": 120,
+              "sample_rate": 48000,
+              "audio_frames": 120 * 800,
+              "artifacts": arts,
+          }
+          bundle_path = bundle_dir / "bundle.json"
+          bundle_path.write_text(json.dumps(bundle, indent=2) + "\n", encoding="utf-8")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"policy={policy_path}\n")
+              fh.write(f"policy_sha={sha256_file(policy_path)}\n")
+              fh.write(f"bundle={bundle_path}\n")
+          PY
+
+      - name: Run headless reify gate via local composite action
+        id: gate
+        uses: ./
+        with:
+          version: v0.3.0
+          verify-continuum: "false"
+          run-gate: "true"
+          policy: ${{ steps.smoke.outputs.policy }}
+          policy-sha: ${{ steps.smoke.outputs.policy_sha }}
+          bundle: ${{ steps.smoke.outputs.bundle }}
+          upload-receipt: "true"
+          receipt-artifact-name: reify-gate-receipt-${{ matrix.os }}
+
+      - name: Assert gate receipt output
+        run: |
+          set -euo pipefail
+          test -f "${{ steps.gate.outputs.receipt-path }}"
+          test -n "${{ steps.gate.outputs.receipt-sha256 }}"
+          echo "Verified receipt.sha256: ${{ steps.gate.outputs.receipt-sha256 }}"

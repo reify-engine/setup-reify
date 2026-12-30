@@ -1,0 +1,114 @@
+name: "Setup Reify C++23 Engine & Gate"
+author: "Moonsun Kim (@moonsunkim)"
+description: "Install and SHA-256 verify the Reify C++23 game engine CLI and relocatable SDK, export CMAKE_PREFIX_PATH, and optionally run reify gate."
+
+branding:
+  icon: "cpu"
+  color: "orange"
+
+inputs:
+  version:
+    description: "Reify release tag to install (e.g. v0.3.0)."
+    required: false
+    default: "v0.3.0"
+  verify-continuum:
+    description: "Run 'reify continuum --cleave-check --field-chain' after installation to verify deterministic execution."
+    required: false
+    default: "true"
+  run-gate:
+    description: "Run headless 'reify gate' verification after installing the SDK."
+    required: false
+    default: "false"
+  policy:
+    description: "Path to policy.json when run-gate is true."
+    required: false
+    default: ""
+  policy-sha:
+    description: "Pinned lowercase 64-hex SHA-256 of policy.json (recommended for untrusted PRs; computed from policy if omitted)."
+    required: false
+    default: ""
+  bundle:
+    description: "Path to bundle.json when run-gate is true."
+    required: false
+    default: ""
+  manifest:
+    description: "Optional path to scene_manifest.json to validate before running reify gate."
+    required: false
+    default: ""
+  gate-out:
+    description: "Output directory for reify gate artifacts (must be fresh; defaults to a unique directory under RUNNER_TEMP)."
+    required: false
+    default: ""
+  timeout-ms:
+    description: "Timeout in milliseconds for reify gate."
+    required: false
+    default: "60000"
+  upload-receipt:
+    description: "Upload receipt.sha256 and report.json as a GitHub Actions artifact when run-gate is true."
+    required: false
+    default: "true"
+  receipt-artifact-name:
+    description: "Artifact name used when upload-receipt is true."
+    required: false
+    default: "reify-gate-receipt"
+
+outputs:
+  sdk-root:
+    description: "Absolute path to the installed Reify SDK root directory."
+    value: ${{ steps.install.outputs.sdk-root }}
+  reify-bin:
+    description: "Absolute path to the verified reify CLI executable."
+    value: ${{ steps.install.outputs.reify-bin }}
+  version:
+    description: "Installed Reify release tag."
+    value: ${{ steps.install.outputs.version }}
+  archive-sha256:
+    description: "Verified SHA-256 digest of the downloaded Reify SDK archive."
+    value: ${{ steps.install.outputs.archive-sha256 }}
+  continuum-hash:
+    description: "Deterministic state_hash emitted by 'reify continuum --cleave-check --field-chain'."
+    value: ${{ steps.install.outputs.continuum-hash }}
+  gate-report-path:
+    description: "Path to report.json emitted by reify gate (when run-gate is true)."
+    value: ${{ steps.gate.outputs.gate-report-path }}
+  receipt-path:
+    description: "Path to receipt.sha256 emitted by reify gate (when run-gate is true)."
+    value: ${{ steps.gate.outputs.receipt-path }}
+  receipt-sha256:
+    description: "Contents of receipt.sha256 emitted by reify gate (when run-gate is true)."
+    value: ${{ steps.gate.outputs.receipt-sha256 }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install and SHA-256 verify Reify SDK
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_VERIFY_CONTINUUM: ${{ inputs.verify-continuum }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/install-sdk.sh"
+
+    - name: Run headless Reify gate verification
+      id: gate
+      if: ${{ inputs.run-gate == 'true' }}
+      shell: bash
+      env:
+        REIFY_BIN: ${{ steps.install.outputs.reify-bin }}
+        INPUT_POLICY: ${{ inputs.policy }}
+        INPUT_POLICY_SHA: ${{ inputs.policy-sha }}
+        INPUT_BUNDLE: ${{ inputs.bundle }}
+        INPUT_MANIFEST: ${{ inputs.manifest }}
+        INPUT_GATE_OUT: ${{ inputs.gate-out }}
+        INPUT_TIMEOUT_MS: ${{ inputs.timeout-ms }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/run-gate.sh"
+
+    - name: Upload Reify gate receipt artifact
+      if: ${{ inputs.run-gate == 'true' && inputs.upload-receipt == 'true' && steps.gate.outputs.receipt-path != '' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.receipt-artifact-name }}
+        path: |
+          ${{ steps.gate.outputs.receipt-path }}
+          ${{ steps.gate.outputs.gate-report-path }}
+        if-no-files-found: error

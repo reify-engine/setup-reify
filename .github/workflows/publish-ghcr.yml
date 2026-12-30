@@ -1,0 +1,87 @@
+name: Publish Official Reify SDK OCI Container (GHCR)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docker/**"
+      - ".github/workflows/publish-ghcr.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_NAME: ghcr.io/reify-engine/reify-sdk
+  SDK_VERSION: "0.3.0"
+
+jobs:
+  build-push-verify:
+    name: Build, Push & Verify ghcr.io/reify-engine/reify-sdk
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push OCI image (0.3.0 and latest)
+        id: build_push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./docker
+          file: ./docker/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ env.SDK_VERSION }}
+            ${{ env.IMAGE_NAME }}:latest
+
+      - name: Verify pushed image digest and runtime behavior
+        run: |
+          set -euo pipefail
+          echo "Pushed digest: ${{ steps.build_push.outputs.digest }}"
+          docker pull "${IMAGE_NAME}:${SDK_VERSION}"
+
+          # 1) Verify deterministic continuum cleave-check + field-chain hash
+          HASH="$(docker run --rm "${IMAGE_NAME}:${SDK_VERSION}" reify continuum --cleave-check --field-chain | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ok") is True; print(d["state_hash"])')"
+          echo "Container continuum state_hash: ${HASH}"
+          test "${HASH}" = "0x90fdf34131d53b25"
+
+          # 2) Verify 29-tool Python3 MCP stdio server inside container
+          docker run --rm -i "${IMAGE_NAME}:${SDK_VERSION}" reify-mcp <<'EOF' | python3 -c '
+          import json, sys
+          lines = [json.loads(line) for line in sys.stdin if line.strip()]
+          tools_resp = [m for m in lines if m.get("id") == 2][0]
+          tools = tools_resp["result"]["tools"]
+          print(f"Verified MCP tools inside container: {len(tools)}")
+          assert len(tools) == 29, f"Expected 29 tools, got {len(tools)}"
+          '
+          {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}
+          {"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
+          {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+          EOF
+
+      - name: Check anonymous GHCR manifest pullability
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io || true
+          TOKEN="$(curl -fsSL "https://ghcr.io/token?scope=repository:reify-engine/reify-sdk:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))')"
+          STATUS="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" "https://ghcr.io/v2/reify-engine/reify-sdk/manifests/${SDK_VERSION}")"
+          echo "Anonymous GHCR pull HTTP status: ${STATUS}"
+          if [[ "${STATUS}" == "200" ]]; then
+            echo "Public anonymous pull confirmed (HTTP 200)."
+          else
+            echo "::notice::Package visibility returned HTTP ${STATUS}; ensure container package is set to public in GitHub Packages settings."
+          fi

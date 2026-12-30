@@ -1,0 +1,2 @@
+#!/usr/bin/env sh
+exec python3 /opt/reify/mcp/reify_mcp_server.py "$@"
