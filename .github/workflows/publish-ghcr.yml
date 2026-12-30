@@ -77,11 +77,16 @@ jobs:
         run: |
           set -euo pipefail
           docker logout ghcr.io || true
-          TOKEN="$(curl -fsSL "https://ghcr.io/token?scope=repository:reify-engine/reify-sdk:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))')"
+          TOKEN_HTTP="$(curl -s -o /tmp/ghcr_token.json -w '%{http_code}' "https://ghcr.io/token?service=ghcr.io&scope=repository:reify-engine/reify-sdk:pull")"
+          if [[ "${TOKEN_HTTP}" != "200" ]]; then
+            echo "::notice::Anonymous GHCR token request returned HTTP ${TOKEN_HTTP} (new org container packages default to private). Set visibility to Public at https://github.com/orgs/reify-engine/packages/container/reify-sdk/settings"
+            exit 0
+          fi
+          TOKEN="$(python3 -c 'import json; print(json.load(open("/tmp/ghcr_token.json")).get("token",""))')"
           STATUS="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" "https://ghcr.io/v2/reify-engine/reify-sdk/manifests/${SDK_VERSION}")"
           echo "Anonymous GHCR pull HTTP status: ${STATUS}"
           if [[ "${STATUS}" == "200" ]]; then
             echo "Public anonymous pull confirmed (HTTP 200)."
           else
-            echo "::notice::Package visibility returned HTTP ${STATUS}; ensure container package is set to public in GitHub Packages settings."
+            echo "::notice::Anonymous manifest fetch returned HTTP ${STATUS}. Ensure package visibility is Public at https://github.com/orgs/reify-engine/packages/container/reify-sdk/settings"
           fi
